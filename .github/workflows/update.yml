@@ -38,8 +38,8 @@ jobs:
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
           echo "127.0.0.1 yaoshin.v4.e-pos.link" | sudo tee -a /etc/hosts > /dev/null
           sudo ssh -i ~/.ssh/vps -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o StrictHostKeyChecking=yes \
-            -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -f -N \
-            -L 443:yaoshin.v4.e-pos.link:443 tunnel@"$VPS_HOST"
+            -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -f -N \
+            -L 443:yaoshin.v4.e-pos.link:443 ubuntu@"$VPS_HOST"
           curl -sS -o /dev/null -m 20 -w "e-pos 接続確認: %{http_code}\n" https://yaoshin.v4.e-pos.link/admin_system/login
       - name: e-pos からデータ取得
         env:
