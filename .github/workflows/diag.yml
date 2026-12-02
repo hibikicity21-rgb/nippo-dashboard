@@ -1,0 +1,12 @@
+name: 接続テスト
+on: workflow_dispatch
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -s https://ipinfo.io/json | grep -E '"(country|region|org)"' || true
+          for u in https://yaoshin.v4.e-pos.link/admin_system/login https://www.e-pos.link/ https://example.com; do
+            echo "== $u"; curl -sS -o /dev/null -m 20 -w "%{http_code} %{remote_ip}\n" "$u" || true
+          done
+          getent hosts yaoshin.v4.e-pos.link || true
