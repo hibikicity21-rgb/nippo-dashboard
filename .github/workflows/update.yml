@@ -2,7 +2,7 @@ name: 日報データ更新
 
 on:
   schedule:
-    - cron: '0 22 * * *' # 毎日 7:00 JST（前日分を取得）
+    - cron: '0 15 * * *' # 毎日 0:00 JST（前日分を取得）
   workflow_dispatch: {}  # 手動実行ボタン
 
 permissions:
