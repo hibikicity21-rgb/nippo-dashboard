@@ -1,0 +1,47 @@
+name: 日報データ更新
+
+on:
+  schedule:
+    - cron: '0 22 * * *' # 毎日 7:00 JST（前日分を取得）
+  workflow_dispatch: {}  # 手動実行ボタン
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: e-pos からデータ取得
+        env:
+          EPOS_ID: ${{ secrets.EPOS_ID }}
+          EPOS_PASSWORD: ${{ secrets.EPOS_PASSWORD }}
+          EPOS_PERMISSION: ${{ vars.EPOS_PERMISSION || '1' }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: node scripts/update.mjs
+      - name: データを保存
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data.enc.json
+          git diff --cached --quiet || git commit -m "データ更新 $(TZ=Asia/Tokyo date +%F)"
+          git push
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deploy
+        uses: actions/deploy-pages@v4
