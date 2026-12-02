@@ -2,26 +2,40 @@
 const BASE = 'https://yaoshin.v4.e-pos.link/admin_system';
 
 export async function login(id, password, permission = '1') {
+  // Cookie は名前とパスごとに保持（admin_system と pos_system で別セッションのため）
   const jar = new Map();
   const store = (res) => {
     for (const c of res.headers.getSetCookie?.() ?? []) {
-      const [pair] = c.split(';');
+      const [pair, ...attrs] = c.split(';');
       const i = pair.indexOf('=');
-      jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+      const path = (attrs.map((a) => a.trim()).find((a) => /^path=/i.test(a)) || 'path=/').slice(5) || '/';
+      jar.set(`${pair.slice(0, i).trim()}|${path}`, { name: pair.slice(0, i).trim(), value: pair.slice(i + 1).trim(), path });
     }
   };
-  const cookie = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+  const cookie = (url) => {
+    const p = new URL(url).pathname;
+    return [...jar.values()]
+      .filter((c) => p.startsWith(c.path))
+      .sort((a, b) => b.path.length - a.path.length)
+      .map((c) => `${c.name}=${c.value}`)
+      .join('; ');
+  };
   const get = async (url) => {
-    const res = await fetch(url, { headers: { cookie: cookie() }, redirect: 'manual' });
-    store(res);
-    return res;
+    for (let hop = 0; hop < 6; hop++) {
+      const res = await fetch(url, { headers: { cookie: cookie(url) }, redirect: 'manual' });
+      store(res);
+      const loc = res.headers.get('location');
+      if (res.status >= 300 && res.status < 400 && loc) { url = new URL(loc, url).href; continue; }
+      return res;
+    }
+    throw new Error('リダイレクトが多すぎます');
   };
 
   store(await fetch(`${BASE}/login`, { redirect: 'manual' }));
   const body = new URLSearchParams({ permission, id, password, upflg: '1' });
   const res = await fetch(`${BASE}/login`, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: cookie() },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: cookie(`${BASE}/login`) },
     body,
     redirect: 'manual',
   });
@@ -78,4 +92,55 @@ export async function fetchRange(session, start, end) {
   const qs = new URLSearchParams({ menu: '6', nowYearMonthDay_start: start, nowYearMonthDay_last: end });
   const res = await session.get(`${BASE}/shopAggregateMonthSales?${qs}`);
   return parseDaily(await res.text());
+}
+
+// ---------- 店舗の集計・分析パネル（pos_system） ----------
+const ORIGIN = 'https://yaoshin.v4.e-pos.link';
+
+// 管理画面「各店集計」の店舗リンク（認証トークン付き）を開いて pos_system のセッションを得る
+export async function openPos(session) {
+  const html = await (await session.get(`${BASE}/aggregateShopList?menu=6`)).text();
+  const m = html.match(/window\.open\('([^']*\?auth=[^']*refmode=6)'/);
+  if (!m) throw new Error('各店集計の店舗リンクが見つかりません');
+  const res = await session.get(m[1].replace(/^https?:\/\/[^/]+/, ORIGIN));
+  if (res.status !== 200) throw new Error(`集計・分析パネルを開けません (${res.status})`);
+  await res.text();
+}
+
+const posGet = async (session, page, params) => {
+  const res = await session.get(`${ORIGIN}/pos_system/aggregate/${page}?${new URLSearchParams(params)}`);
+  const html = await res.text();
+  if (res.status !== 200 || html.includes('name="password"')) throw new Error(`${page} を取得できません`);
+  return html;
+};
+
+// 商品別商品集計（部門=フード）: { 商品名: 出数 }（出数0は除外）
+export async function fetchFood(session, date) {
+  const html = await posGet(session, 'aggregateMenu', {
+    nowYearMonthDay_start: date, nowYearMonthDay_last: date, weekday: '0,1,2,3,4,5,6',
+    menuGroupType: '101', categoryMenuType: '', sortType: 'num', startTime: '', lastTime: '',
+    taxType: '1', uidType: '1',
+  });
+  const data = html.match(/id="listData"[^>]*>([\s\S]*?)<\/table>/);
+  if (!data) throw new Error('商品別商品集計の形式が想定と違います');
+  const out = {};
+  for (const r of rows(data[1])) {
+    const name = (r[1] || '').replace(/\s+/g, ' ').trim();
+    const n = toNum(r[3]);
+    if (name && n > 0) out[name] = (out[name] || 0) + n;
+  }
+  return out;
+}
+
+// 来店動機別集計: ウォークインの { groups, guests }
+export async function fetchWalkin(session, date) {
+  const html = await posGet(session, 'aggregateMotive', {
+    nowYearMonthDay_start: date, nowYearMonthDay_last: date, sortType: 'name', taxType: '1',
+  });
+  const all = rows(html);
+  const head = all.find((r) => r.includes('来店動機') && r.includes('客人数'));
+  if (!head) throw new Error('来店動機別集計の形式が想定と違います');
+  const row = all.find((r) => r[0] === 'ウォークイン');
+  if (!row) return { groups: 0, guests: 0 };
+  return { groups: toNum(row[head.indexOf('組数')]), guests: toNum(row[head.indexOf('客人数')]) };
 }

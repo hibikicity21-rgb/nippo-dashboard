@@ -1,10 +1,10 @@
 // e-pos から日別データを取得し、暗号化して docs/data.enc.json に保存する
 import { readFile, writeFile } from 'node:fs/promises';
-import { login, fetchRange } from './epos.mjs';
+import { login, fetchRange, openPos, fetchFood, fetchWalkin } from './epos.mjs';
 import { encrypt, decrypt } from './crypto.mjs';
 
 const OUT = new URL('../docs/data.enc.json', import.meta.url);
-const { EPOS_ID, EPOS_PASSWORD, EPOS_PERMISSION = '1', DASHBOARD_PASSWORD, BACKFILL_MONTHS = '24', REFETCH_DAYS = '45' } =
+const { EPOS_ID, EPOS_PASSWORD, EPOS_PERMISSION = '1', DASHBOARD_PASSWORD, BACKFILL_MONTHS = '24', REFETCH_DAYS = '45', DETAIL_REFETCH_DAYS = '7' } =
   process.env;
 
 for (const [k, v] of Object.entries({ EPOS_ID, EPOS_PASSWORD, DASHBOARD_PASSWORD })) {
@@ -46,6 +46,33 @@ for (let s = start; s <= end; s = addDays(s, 85)) {
 const sorted = Object.keys(store.days).sort();
 const firstReal = sorted.find((d) => store.days[d].sales > 0);
 store.days = Object.fromEntries(sorted.filter((d) => firstReal && d >= firstReal).map((d) => [d, store.days[d]]));
+
+// ---------- フード出数・ウォークイン（日別） ----------
+// 直近 DETAIL_REFETCH_DAYS 日分と、まだ取得していない営業日を取得する
+store.food ??= {};
+store.walkin ??= {};
+const recent = addDays(end, -Number(DETAIL_REFETCH_DAYS));
+const targets = Object.keys(store.days).filter(
+  (d) => store.days[d].sales > 0 && (d > recent || !store.food[d] || !store.walkin[d])
+);
+if (targets.length) {
+  await openPos(session);
+  let done = 0;
+  const queue = [...targets];
+  const worker = async () => {
+    for (let d; (d = queue.shift()); ) {
+      store.food[d] = await fetchFood(session, d);
+      store.walkin[d] = await fetchWalkin(session, d);
+      if (++done % 50 === 0) console.log(`詳細取得: ${done}/${targets.length}`);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  console.log(`詳細取得: ${targets.length} 日分（フード出数・ウォークイン）`);
+}
+for (const k of ['food', 'walkin']) {
+  store[k] = Object.fromEntries(Object.entries(store[k]).filter(([d]) => store.days[d]));
+}
+
 store.updatedAt = new Date().toISOString();
 store.shopName = '新宿ヤオシン';
 

@@ -7,7 +7,10 @@ const METRICS = [
   { key: 'guests', label: '客数', unit: '人' },
   { key: 'groups', label: '組数', unit: '組' },
   { key: 'avg', label: '客単価', unit: '円' },
+  { key: 'walkin', label: 'ウォークイン客数', short: 'ウォークイン', unit: '人' },
 ];
+// フード出数ランキングから除外する商品（自動で付くもの）
+const FOOD_EXCLUDE = ['お通し'];
 const fmt = (n) => Math.round(n).toLocaleString('ja-JP');
 
 let DB = null; // { days: { 'YYYY-MM-DD': {sales, guests, groups} }, updatedAt, shopName }
@@ -55,14 +58,17 @@ $('#gateForm').addEventListener('submit', (e) => {
 $('#logout').addEventListener('click', () => { localStorage.removeItem(KEY); location.reload(); });
 
 // ---------- 集計ヘルパ ----------
-const get = (d) => DB.days[d];
+const get = (d) => {
+  const r = DB.days[d];
+  return r && { ...r, walkin: DB.walkin?.[d]?.guests ?? 0 };
+};
 const withAvg = (r) => r && { ...r, avg: r.guests ? r.sales / r.guests : 0 };
 function sum(list) {
   const t = list.reduce((a, d) => {
     const r = get(d);
-    if (r) { a.sales += r.sales; a.guests += r.guests; a.groups += r.groups; if (r.sales > 0) a.open++; }
+    if (r) { a.sales += r.sales; a.guests += r.guests; a.groups += r.groups; a.walkin += r.walkin; if (r.sales > 0) a.open++; }
     return a;
-  }, { sales: 0, guests: 0, groups: 0, open: 0 });
+  }, { sales: 0, guests: 0, groups: 0, walkin: 0, open: 0 });
   return withAvg(t);
 }
 const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -92,6 +98,7 @@ function tiles(el, cur, prev, label) {
       <div class="label">${m.label}</div>
       <div class="value">${cur ? fmt(cur[m.key]) : '—'}<small>${m.unit}</small></div>
       ${cur ? delta(cur[m.key], prev && prev[m.key], label) : ''}
+      ${cur && m.key === 'walkin' && cur.guests ? `<div class="delta">客数の ${(cur.walkin / cur.guests * 100).toFixed(1)}%</div>` : ''}
     </div>`).join('');
 }
 
@@ -115,9 +122,39 @@ function render() {
   $('#monthTitle').textContent = `${+ym.slice(5)}月 累計（${md(mStart)}〜${md(day)}・営業${cur.open}日）`;
   tiles($('#monthTiles'), cur, prev, '前月同期間比');
 
+  // フード出数ランキング
+  $('#foodDayTitle').textContent = `${md(day)}（${WD[wd(day)]}）`;
+  ranking($('#foodDay'), [day]);
+  $('#foodMonthTitle').textContent = `${+ym.slice(5)}月（${md(mStart)}〜${md(day)}）`;
+  ranking($('#foodMonth'), range(mStart, day));
+
   renderChart(day);
   renderTable(ym);
 }
+
+function ranking(el, list) {
+  const tot = {};
+  for (const d of list) {
+    for (const [name, n] of Object.entries(DB.food?.[d] || {})) {
+      if (n > 0 && !FOOD_EXCLUDE.includes(name)) tot[name] = (tot[name] || 0) + n;
+    }
+  }
+  const arr = Object.entries(tot).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja'));
+  if (!arr.length) { el.innerHTML = '<p class="empty">データなし</p>'; return; }
+  const top = arr.slice(0, 3);
+  const worst = arr.slice(Math.max(3, arr.length - 3)).reverse();
+  const li = ([name, n], i) => `<li><span class="rk">${i + 1}</span><span class="nm">${esc(name)}</span><span class="ct">${fmt(n)}</span></li>`;
+  let note = '';
+  if (worst.length) {
+    const min = worst[0][1];
+    const same = arr.filter(([, n]) => n === min).length - worst.filter(([, n]) => n === min).length;
+    if (same > 0) note = `<p class="note">ほかに出数${fmt(min)}の商品が${same}品</p>`;
+  }
+  el.innerHTML = `
+    <div class="rank"><h3>トップ3</h3><ol>${top.map(li).join('')}</ol></div>
+    <div class="rank"><h3>ワースト3</h3>${worst.length ? `<ol>${worst.map(li).join('')}</ol>${note}` : '<p class="empty">—</p>'}</div>`;
+}
+const esc = (t) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function renderChart(day) {
   const m = METRICS.find((x) => x.key === state.metric);
@@ -193,10 +230,11 @@ function renderTable(ym) {
       <td><span class="${cls}">${md(d)}（${WD[w]}）</span></td>
       <td${closed}>${r.sales ? fmt(r.sales) + '円' : '休業'}</td>
       <td${closed}>${fmt(r.guests)}</td><td${closed}>${fmt(r.groups)}</td>
-      <td${closed}>${r.guests ? fmt(r.avg) + '円' : '—'}</td></tr>`;
+      <td${closed}>${r.guests ? fmt(r.avg) + '円' : '—'}</td>
+      <td${closed}>${fmt(r.walkin)}</td></tr>`;
   }).join('');
   const t = sum(ds);
-  $('#table tfoot').innerHTML = `<tr><td>月合計</td><td>${fmt(t.sales)}円</td><td>${fmt(t.guests)}</td><td>${fmt(t.groups)}</td><td>${t.guests ? fmt(t.avg) + '円' : '—'}</td></tr>`;
+  $('#table tfoot').innerHTML = `<tr><td>月合計</td><td>${fmt(t.sales)}円</td><td>${fmt(t.guests)}</td><td>${fmt(t.groups)}</td><td>${t.guests ? fmt(t.avg) + '円' : '—'}</td><td>${fmt(t.walkin)}</td></tr>`;
   tb.querySelectorAll('tr').forEach((tr) => tr.addEventListener('click', () => { state.day = tr.dataset.d; render(); }));
 }
 
@@ -210,7 +248,7 @@ function start() {
   $('#day').max = dates[dates.length - 1];
   state.day = dates[dates.length - 1];
   $('#metricSeg').innerHTML = METRICS.map((m) =>
-    `<button type="button" role="tab" data-k="${m.key}" aria-selected="${m.key === state.metric}">${m.label.replace('（税込）', '')}</button>`).join('');
+    `<button type="button" role="tab" data-k="${m.key}" aria-selected="${m.key === state.metric}">${m.short || m.label.replace('（税込）', '')}</button>`).join('');
   $('#metricSeg').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
     state.metric = b.dataset.k;
     $('#metricSeg').querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', x === b));
