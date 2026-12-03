@@ -128,7 +128,7 @@ function render() {
   $('#foodMonthTitle').textContent = `${+ym.slice(5)}月（${md(mStart)}〜${md(day)}）`;
   ranking($('#foodMonth'), range(mStart, day));
 
-  renderChart(day);
+  renderChart();
   renderTable(ym);
 }
 
@@ -156,12 +156,23 @@ function ranking(el, list) {
 }
 const esc = (t) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function renderChart(day) {
+// ---------- 日別グラフ ----------
+// タップ（クリック）: その日の数値を表示 / 左右スワイプ（ドラッグ）: 表示期間を移動
+let CH = null; // 直近の描画情報
+
+function clampEnd(d) {
+  const min = dates[Math.min(30, dates.length - 1)], max = dates[dates.length - 1];
+  return d < min ? min : d > max ? max : d;
+}
+
+function renderChart() {
+  const end = state.chartEnd;
   const m = METRICS.find((x) => x.key === state.metric);
-  const from = addDays(day, -30);
-  $('#chartTitle').textContent = `日別${m.label}（${md(from)}〜${md(day)}）`;
-  const ds = range(from, day);
-  const vals = ds.map((d) => withAvg(get(d))[m.key]);
+  const from = addDays(end, -30);
+  $('#chartTitle').textContent = `日別${m.label}（${md(from)}〜${md(end)}）`;
+  const ds = [];
+  for (let d = from; d <= end; d = addDays(d, 1)) ds.push(d);
+  const vals = ds.map((d) => (get(d) ? withAvg(get(d))[m.key] : 0));
   const svg = $('#chart');
   const W = svg.clientWidth || 800, H = 260, L = 56, R = 8, T = 12, B = 26;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
@@ -170,7 +181,7 @@ function renderChart(day) {
   const step = niceStep(max / 4);
   const top = Math.ceil(max / step) * step;
   const y = (v) => T + (H - T - B) * (1 - v / top);
-  const bw = (W - L - R) / Math.max(ds.length, 1);
+  const bw = (W - L - R) / ds.length;
   let out = '';
   for (let v = 0; v <= top; v += step) {
     out += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`;
@@ -184,29 +195,74 @@ function renderChart(day) {
     const path = h > 0
       ? `M${x + 1},${y(0)} V${yy + r} Q${x + 1},${yy} ${x + 1 + r},${yy} H${x + 1 + w - r} Q${x + 1 + w},${yy} ${x + 1 + w},${yy + r} V${y(0)} Z`
       : '';
-    out += `<rect class="hit" data-i="${i}" x="${x}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>`;
-    out += `<path class="bar${d === state.day ? ' sel' : ''}" d="${path}"/>`;
+    out += `<path class="bar${d === state.day ? ' sel' : ''}" data-i="${i}" d="${path}"/>`;
     const dn = +d.slice(8);
     if (i === 0 || dn === 1 || (dn % 5 === 0 && dn < 30)) {
       out += `<text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${i === 0 || dn === 1 ? md(d) : dn}</text>`;
     }
   });
   svg.innerHTML = out;
+  CH = { ds, vals, m, W, H, L, bw, y, shown: -1 };
+  $('#tip').hidden = true;
+}
 
-  const tip = $('#tip');
-  svg.querySelectorAll('.hit').forEach((el) => {
-    const i = +el.dataset.i;
-    el.addEventListener('mouseenter', () => {
-      const d = ds[i];
-      tip.innerHTML = `${md(d)}（${WD[wd(d)]}）<b>${fmt(vals[i])}${m.unit}</b>`;
-      const bx = (L + i * bw + bw / 2) / W * svg.clientWidth;
-      tip.style.left = Math.min(Math.max(bx, 60), svg.clientWidth - 60) + 'px';
-      tip.style.top = (y(vals[i]) / H * svg.clientHeight - 6) + 'px';
-      tip.hidden = false;
-    });
-    el.addEventListener('mouseleave', () => { tip.hidden = true; });
-    el.addEventListener('click', () => { state.day = ds[i]; render(); });
+// 画面上の x 座標 → 棒の番号
+function barAt(clientX) {
+  const svg = $('#chart');
+  const r = svg.getBoundingClientRect();
+  const x = (clientX - r.left) / r.width * CH.W;
+  const i = Math.floor((x - CH.L) / CH.bw);
+  return i >= 0 && i < CH.ds.length ? i : -1;
+}
+
+function showTip(i) {
+  const tip = $('#tip'), svg = $('#chart');
+  svg.querySelectorAll('.bar.hover').forEach((b) => b.classList.remove('hover'));
+  if (i < 0) { tip.hidden = true; CH.shown = -1; return; }
+  const d = CH.ds[i];
+  const r = get(d);
+  tip.innerHTML = `${md(d)}（${WD[wd(d)]}）<b>${r && r.sales ? fmt(CH.vals[i]) + CH.m.unit : '休業・データなし'}</b>`;
+  const bx = (CH.L + i * CH.bw + CH.bw / 2) / CH.W * svg.clientWidth;
+  tip.style.left = Math.min(Math.max(bx, 70), svg.clientWidth - 70) + 'px';
+  tip.style.top = Math.max(CH.y(CH.vals[i]) / CH.H * svg.clientHeight - 6, 48) + 'px';
+  tip.hidden = false;
+  svg.querySelector(`.bar[data-i="${i}"]`)?.classList.add('hover');
+  CH.shown = i;
+}
+
+function setupChartGestures() {
+  const svg = $('#chart');
+  let drag = null; // { x, y, end, moved }
+  svg.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, end: state.chartEnd, moved: false, id: e.pointerId };
   });
+  svg.addEventListener('pointermove', (e) => {
+    if (!drag) {
+      if (e.pointerType === 'mouse') showTip(barAt(e.clientX)); // PC はマウスを乗せるだけで表示
+      return;
+    }
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(e.clientY - drag.y)) {
+      drag.moved = true;
+      svg.setPointerCapture(drag.id);
+    }
+    if (!drag.moved) return;
+    const bwPx = CH.bw / CH.W * svg.clientWidth;
+    const next = clampEnd(addDays(drag.end, -Math.round(dx / bwPx)));
+    if (next !== state.chartEnd) { state.chartEnd = next; renderChart(); }
+  });
+  const finish = (e) => {
+    if (!drag) return;
+    if (!drag.moved) {
+      const i = barAt(e.clientX);
+      showTip(e.pointerType !== 'mouse' && i === CH.shown ? -1 : i); // 同じ棒をもう一度タップで閉じる
+    }
+    drag = null;
+  };
+  svg.addEventListener('pointerup', finish);
+  svg.addEventListener('pointercancel', () => { drag = null; });
+  svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !drag) showTip(-1); });
+  document.addEventListener('pointerdown', (e) => { if (CH && !svg.contains(e.target)) showTip(-1); });
 }
 function niceStep(raw) {
   const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
@@ -235,7 +291,13 @@ function renderTable(ym) {
   }).join('');
   const t = sum(ds);
   $('#table tfoot').innerHTML = `<tr><td>月合計</td><td>${fmt(t.sales)}円</td><td>${fmt(t.guests)}</td><td>${fmt(t.groups)}</td><td>${t.guests ? fmt(t.avg) + '円' : '—'}</td><td>${fmt(t.walkin)}</td></tr>`;
-  tb.querySelectorAll('tr').forEach((tr) => tr.addEventListener('click', () => { state.day = tr.dataset.d; render(); }));
+  tb.querySelectorAll('tr').forEach((tr) => tr.addEventListener('click', () => { setDay(tr.dataset.d); }));
+}
+
+function setDay(d) {
+  state.day = d;
+  state.chartEnd = clampEnd(d);
+  render();
 }
 
 function start() {
@@ -247,6 +309,7 @@ function start() {
   $('#day').min = dates[0];
   $('#day').max = dates[dates.length - 1];
   state.day = dates[dates.length - 1];
+  state.chartEnd = state.day;
   $('#metricSeg').innerHTML = METRICS.map((m) =>
     `<button type="button" role="tab" data-k="${m.key}" aria-selected="${m.key === state.metric}">${m.short || m.label.replace('（税込）', '')}</button>`).join('');
   $('#metricSeg').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
@@ -254,7 +317,8 @@ function start() {
     $('#metricSeg').querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', x === b));
     render();
   }));
-  $('#day').addEventListener('change', (e) => { if (DB.days[e.target.value]) { state.day = e.target.value; render(); } });
+  $('#day').addEventListener('change', (e) => { if (DB.days[e.target.value]) setDay(e.target.value); });
+  setupChartGestures();
   let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(render, 150); });
   render();
 }
