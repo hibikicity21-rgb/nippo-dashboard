@@ -8,7 +8,8 @@ on:
     - cron: '33 16 * * *' # 1:33 JST（予備）
     - cron: '13 19 * * *' # 4:13 JST（予備・深夜営業分の確定）
     - cron: '43 21 * * *' # 6:43 JST（予備）
-  workflow_dispatch: {}  # 手動実行ボタン
+  # メインの起動は cron-job.org（毎日 0:05 JST）から workflow_dispatch API で行う
+  workflow_dispatch: {}  # 手動実行ボタン／外部からの起動
 
 permissions:
   contents: write
